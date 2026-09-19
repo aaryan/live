@@ -190,8 +190,18 @@
     display:block;margin:10px 0;padding:10px 12px;border:1px solid rgba(239,230,214,.13);
     font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;color:rgba(239,230,214,.7);
     word-break:break-all;border-radius:2px;background:rgba(0,0,0,.25);
+    -webkit-user-select:all;user-select:all;   /* one tap selects the whole code */
   }
   .backup .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+  .backup .row[hidden]{display:none}
+  .backup input{
+    flex:1 1 220px;min-width:0;appearance:none;-webkit-appearance:none;
+    border:1px solid rgba(239,230,214,.2);border-radius:2px;background:rgba(0,0,0,.25);
+    color:var(--bone);font-family:ui-monospace,Menlo,Consolas,monospace;
+    font-size:16px;padding:8px 12px;   /* 16px keeps iOS from zooming in */
+  }
+  .backup input::placeholder{color:var(--bone-faint)}
+  .backup input:focus-visible{outline:2px solid var(--surface);outline-offset:2px}
   .log-close{position:fixed;right:16px;top:max(16px, env(safe-area-inset-top));z-index:16}
 
   .state{font-size:13px;color:var(--bone-faint)}
@@ -253,6 +263,10 @@
         <button class="chip" id="pasteCode">Paste a code</button>
         <button class="chip" id="saveFile">Save a copy</button>
       </div>
+      <div class="row" id="pasteRow" hidden>
+        <input id="pasteInput" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste a start code" aria-label="Start code">
+        <button class="chip" id="pasteUse">Use this code</button>
+      </div>
       <p id="backupStatus" style="margin-top:12px;color:var(--surface);min-height:1.2em"></p>
     </div>
   </div>
@@ -262,18 +276,26 @@
 (function(){
   "use strict";
 
+  // A clean copy of this page exactly as it loaded, taken before anything
+  // below touches the screen. "Save a copy" writes this out, not the live
+  // page (which would carry the open log and stale numbers into the file).
+  var PRISTINE = (function(){
+    try{ return "<!DOCTYPE html>\n" + document.documentElement.outerHTML; }catch(e){ return null; }
+  })();
+
   /* ============================================================
      1. GENESIS — the moment the clock counts from. Baked in, so
         the clock knows its own birthday even with every store wiped.
-        Start set to 15 Sep 2026, 10:00 PM IST. Because the oldest
-        date always wins, records left by the earlier start
-        (15 Sep, 00:06) would drag it back — so the storage keys and
-        the URL tag are v2, and the old v1 records are never read.
+        Start set to 20 Sep 2026, 2:00 AM IST. Because the oldest
+        date always wins, records left by the earlier starts
+        (v1: 15 Sep 00:06, v2: 15 Sep 22:00) would drag it back — so
+        the storage keys and the URL tag are v3, and the old v1/v2
+        records are never read.
      ============================================================ */
-  var BAKED   = 1789489800000;          // 2026-09-15T22:00 IST
+  var BAKED   = 1789849800000;          // 2026-09-20T02:00 IST
   var FLOOR   = 1577836800000;          // nothing before 2020 is real
-  var K_GEN   = "rising_genesis_v2";
-  var K_LOG   = "rising_log_v2";
+  var K_GEN   = "rising_genesis_v3";
+  var K_LOG   = "rising_log_v3";
   var DAY_MS  = 86400000;
 
   var genesis = BAKED;
@@ -287,7 +309,7 @@
     return new Promise(function(res){
       if(!hasCloud()) return res(null);
       try{
-        Promise.resolve(window.storage.get(k))
+        Promise.resolve(window.storage.get(k, false))
           .then(function(r){ res(r && r.value != null ? r.value : null); })
           .catch(function(){ res(null); });
       }catch(e){ res(null); }
@@ -297,7 +319,7 @@
     return new Promise(function(res){
       if(!hasCloud()) return res(false);
       try{
-        Promise.resolve(window.storage.set(k,v))
+        Promise.resolve(window.storage.set(k, v, false))
           .then(function(r){ res(!!r); })
           .catch(function(){ res(false); });
       }catch(e){ res(false); }
@@ -308,19 +330,21 @@
 
   function hashGet(){
     try{
-      var m = String(location.hash||"").match(/g2=(\d{10,16})/);   // v1 used "g="
+      var m = String(location.hash||"").match(/g3=(\d{10,16})/);   // v1 used "g=", v2 "g2="
       return m ? Number(m[1]) : null;
     }catch(e){ return null; }
   }
-  function hashSet(t){ try{ history.replaceState(null,"","#g2="+t); }catch(e){} }
+  function hashSet(t){ try{ history.replaceState(null,"","#g3="+t); }catch(e){} }
 
   function sane(n){
     return typeof n === "number" && isFinite(n) && n > FLOOR && n < Date.now() + DAY_MS;
   }
   function parseT(raw){
     if(raw == null) return null;
-    try{ var o = JSON.parse(raw); return sane(Number(o.t)) ? Number(o.t) : null; }
-    catch(e){ var n = Number(raw); return sane(n) ? n : null; }
+    var n;
+    try{ var o = JSON.parse(raw); n = (o && typeof o === "object") ? Number(o.t) : Number(o); }
+    catch(e){ n = Number(raw); }
+    return sane(n) ? n : null;
   }
 
   function commit(t){
@@ -337,6 +361,9 @@
     return cloudGet(K_GEN).then(function(cloud){
       var all = [BAKED, parseT(cloud), parseT(localGet(K_GEN)), hashGet()]
                 .filter(sane);
+      // Empty only if this device's clock is set more than a day before the
+      // baked start. Count from the baked date and write nothing.
+      if(!all.length){ genesis = BAKED; return BAKED; }
       var oldest = Math.min.apply(null, all);
       commit(oldest);
       return oldest;
@@ -477,13 +504,22 @@
     return "Day " + d.toLocaleString();
   }
 
+  // Surprises stay secret until they're reached, so anything that points
+  // ahead (the water line, the log's "next") only aims at named milestones.
   function nextAfter(day){
-    for(var i=0;i<MILESTONES.length;i++){ if(MILESTONES[i].day > day) return MILESTONES[i]; }
+    for(var i=0;i<MILESTONES.length;i++){
+      var m = MILESTONES[i];
+      if(m.day > day && !m.surprise) return m;
+    }
     return null;
   }
   function prevAtOrBefore(day){
     var p = null;
-    for(var i=0;i<MILESTONES.length;i++){ if(MILESTONES[i].day <= day) p = MILESTONES[i]; else break; }
+    for(var i=0;i<MILESTONES.length;i++){
+      var m = MILESTONES[i];
+      if(m.day > day) break;
+      if(!m.surprise) p = m;
+    }
     return p;
   }
 
@@ -661,7 +697,7 @@
       '<span><i>' + (el/3600000).toFixed(1) + '</i> hours</span>' +
       '<span><i>' + Math.floor(el/60000).toLocaleString() + '</i> minutes</span>' +
       '<span><i>' + Math.floor(el/1000).toLocaleString() + '</i> seconds</span>' +
-      '<span><i>' + (days/7).toFixed(1) + '</i> weeks</span>';
+      '<span><i>' + (el/(7*DAY_MS)).toFixed(1) + '</i> weeks</span>';
 
     if(ready && days !== lastDay){
       lastDay = days;
@@ -684,10 +720,16 @@
   }
 
   /* ---- reveal ---- */
-  var revealOpen = false;
+  var revealOpen = false, returnFocus = null;
   var elReveal = $("reveal");
   function showNext(){
-    if(!queue.length){ elReveal.classList.remove("on"); revealOpen = false; return; }
+    if(!queue.length){
+      elReveal.classList.remove("on");
+      if(revealOpen && returnFocus && document.contains(returnFocus)) returnFocus.focus();
+      revealOpen = false; returnFocus = null;
+      return;
+    }
+    if(!revealOpen) returnFocus = document.activeElement;
     var ms = queue.shift();
     $("revealMark").textContent = ms.surprise ? "An unscheduled interruption" : "A day worth marking";
     $("revealDay").textContent = ms.day.toLocaleString();
@@ -707,17 +749,18 @@
   var elLog = $("log");
   function renderLog(){
     var days = Math.floor((Date.now()-genesis)/DAY_MS);
-    var hit = Object.keys(seen).length;
+    var hit = 0;
+    MILESTONES.forEach(function(ms){ if(seen[ms.day]) hit++; });
     $("logSub").textContent = hit + " marked so far. Days with no entry above your current count were surprises that haven't been drawn yet — they only appear once you reach them.";
 
+    var nextDay = (nextAfter(days)||{}).day;
     var rows = [];
     MILESTONES.forEach(function(ms){
       if(ms.day > days + 1200) return;
       var reached = !!seen[ms.day];
       if(ms.surprise && !reached) return;               // keep the secret
       var cls = reached ? "entry hit" : "entry";
-      var next = (!reached && ms.day === (nextAfter(days)||{}).day);
-      if(next) cls = "entry next";
+      if(!reached && ms.day === nextDay) cls = "entry next";
       var body;
       if(reached){
         body = (ms.name ? "<strong style='font-weight:400'>"+esc(ms.name)+"</strong> — " : "") + esc(ms.msg) +
@@ -734,54 +777,96 @@
   function esc(s){ return String(s).replace(/[&<>]/g,function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;"}[c]; }); }
 
   $("openLog").addEventListener("click", function(){ renderLog(); elLog.classList.add("on"); $("closeLog").focus(); });
-  $("closeLog").addEventListener("click", function(){ elLog.classList.remove("on"); });
+  function closeLog(){
+    if(!elLog.classList.contains("on")) return;
+    elLog.classList.remove("on");
+    pasteRow.hidden = true; pasteInput.value = ""; say("");
+    $("openLog").focus();
+  }
+  $("closeLog").addEventListener("click", closeLog);
 
   var st = $("backupStatus");
   function say(t){ st.textContent = t; }
 
+  // Clipboard API first. Where it's blocked (embedded views, plain http,
+  // older browsers) fall back to the older select-and-copy route.
+  function copyLegacy(v){
+    var ta = document.createElement("textarea"), back = document.activeElement, ok = false;
+    ta.value = v; ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+    document.body.appendChild(ta);
+    try{ ta.select(); ta.setSelectionRange(0, v.length); ok = document.execCommand("copy"); }catch(e){ ok = false; }
+    document.body.removeChild(ta);
+    if(back && back.focus) back.focus();
+    return ok;
+  }
   $("copyCode").addEventListener("click", function(){
     var v = $("code").textContent;
+    function done(ok){ say(ok ? "Code copied." : "Copy failed — select the code above by hand."); }
     if(navigator.clipboard && navigator.clipboard.writeText){
-      navigator.clipboard.writeText(v).then(function(){ say("Code copied."); },
-                                           function(){ say("Copy failed — select the code above by hand."); });
-    }else{ say("Copy isn't available here. Select the code above by hand."); }
+      navigator.clipboard.writeText(v).then(function(){ done(true); }, function(){ done(copyLegacy(v)); });
+    }else{ done(copyLegacy(v)); }
   });
 
+  // Pasting happens in a field on the page rather than a prompt() pop-up,
+  // which embedded views often block silently (the button did nothing).
+  var pasteRow = $("pasteRow"), pasteInput = $("pasteInput");
   $("pasteCode").addEventListener("click", function(){
-    var v = prompt("Paste a start code. It will only be accepted if it is older than the date already recorded — this clock never moves forward.");
-    if(!v) return;
+    pasteRow.hidden = !pasteRow.hidden;
+    if(pasteRow.hidden){ pasteInput.value = ""; say(""); return; }
+    pasteInput.focus();
+    say("A code is only accepted if it is older than the date already recorded — this clock never moves forward.");
+  });
+
+  function usePasted(){
+    var v = String(pasteInput.value || "").replace(/\s+/g, "");
+    if(!v){ say("Paste a code into the box first."); pasteInput.focus(); return; }
+    if(!ready){ say("Still reading the record. Try again in a moment."); return; }
     var t = null;
     try{
-      var dec = atob(v.trim());
+      var dec = atob(v);
       if(dec.indexOf("RISING:") === 0) t = Number(dec.slice(7));
     }catch(e){}
     if(!sane(t)){ say("That code isn't readable. Nothing changed."); return; }
     if(t >= genesis){ say("That start date is not older than the one on record. Nothing changed — which is the whole idea."); return; }
     commit(t);
+    // days already marked were really reached earlier, under the older start
+    Object.keys(seen).forEach(function(d){ seen[d] = t + Number(d)*DAY_MS; });
+    saveLog();
     buildMilestones(genesis);
-    lastDay = -1;
     $("since").textContent = "Counting since " + fmtDate(genesis);
+    pasteRow.hidden = true; pasteInput.value = "";
+    $("pasteCode").focus();
+    lastDay = Math.floor((Date.now()-genesis)/DAY_MS);
+    checkMilestones(lastDay);          // anything the older start has already passed shows now
     renderLog();
     say("Accepted. The clock now runs from " + fmtDate(t) + ".");
-  });
+  }
+  $("pasteUse").addEventListener("click", usePasted);
+  pasteInput.addEventListener("keydown", function(e){ if(e.key === "Enter"){ e.preventDefault(); usePasted(); } });
+
+  function istStamp(ms){ return new Date(ms + 19800000).toISOString().slice(0,16) + " IST"; }
 
   $("saveFile").addEventListener("click", function(){
     try{
-      var blob = new Blob([document.documentElement.outerHTML.replace(
-        /var BAKED   = \d+;/, "var BAKED   = " + genesis + ";")], {type:"text/html"});
+      var src = PRISTINE || ("<!DOCTYPE html>\n" + document.documentElement.outerHTML);
+      var out = src.replace(/var BAKED   = \d+;[^\n]*/,
+        "var BAKED   = " + genesis + ";          // " + istStamp(genesis) + " (from Save a copy)");
+      var url = URL.createObjectURL(new Blob([out], {type:"text/html;charset=utf-8"}));
       var a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "the-rising.html";
+      a.href = url; a.download = "the-rising.html"; a.style.display = "none";
+      document.body.appendChild(a);
       a.click();
-      setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
-      say("Saved. That copy carries your start date inside it and works offline.");
+      document.body.removeChild(a);
+      setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+      say("Download started. That copy carries your start date inside it and works offline.");
     }catch(e){ say("Couldn't save a copy here. Use the code above instead."); }
   });
 
   document.addEventListener("keydown", function(e){
     if(e.key === "Escape"){
       if(revealOpen){ showNext(); }
-      else elLog.classList.remove("on");
+      else closeLog();
     }
   });
 
@@ -819,7 +904,9 @@
     });
 
   // flush on the way out, so nothing is lost to a closed tab
-  function flush(){ commit(genesis); saveLog(); }
+  // Only after the stored record has been read; an earlier write would
+  // replace it with the blank starting state.
+  function flush(){ if(!ready) return; commit(genesis); saveLog(); }
   window.addEventListener("pagehide", flush);
   document.addEventListener("visibilitychange", function(){ if(document.hidden) flush(); });
 })();
